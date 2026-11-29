@@ -1,16 +1,34 @@
 const express = require("express");
-const controller = require("../controllers/reservasController");
+const { requireAuth } = require("../middleware/auth");
+const { validate } = require("../middleware/validate");
+const { reservaSchema, reservaPatchSchema } = require("../validators/reservaSchemas");
 
-const router = express.Router();
+function createReservasRouter(reservasController) {
+    const router = express.Router();
 
-// /stats va ANTES de /:id, o Express interpretaria "stats" como un identificador
-router.get("/stats", controller.getStats);
+    router.use(requireAuth);
 
-router.get("/", controller.listReservas);
-router.get("/:id", controller.getReserva);
-router.post("/", controller.createReserva);
-router.put("/:id", controller.replaceReserva);
-router.patch("/:id", controller.patchReserva);
-router.delete("/:id", controller.deleteReserva);
+    // Un id que no es un entero positivo no puede existir: 404, no 500.
+    router.param("id", (req, res, next, valor) => {
+        const id = Number(valor);
+        if (!Number.isInteger(id) || id < 1) {
+            return res.status(404).json({ error: "Reserva no encontrada" });
+        }
+        next();
+    });
 
-module.exports = router;
+    router.get("/stats", reservasController.stats);
+    router.get("/libres", reservasController.libres);
+
+    router.get("/", reservasController.list);
+    router.post("/", validate(reservaSchema), reservasController.create);
+
+    router.get("/:id", reservasController.getById);
+    router.put("/:id", validate(reservaSchema), reservasController.replace);
+    router.patch("/:id", validate(reservaPatchSchema), reservasController.patch);
+    router.delete("/:id", reservasController.remove);
+
+    return router;
+}
+
+module.exports = { createReservasRouter };

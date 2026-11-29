@@ -1,310 +1,263 @@
-# Práctica 1 — API de reservas de pista
+# CD Padel Moncloa · API de reservas (Practica 2)
 
-**Programación de Aplicaciones Web (G247) · CUNEF Escuela Politécnica Superior**
-Club Deportivo Pádel Moncloa
+Aplicacion full-stack para la gestion de reservas de pista de un club de padel.
+API REST en Express con PostgreSQL, autenticacion con JWT y cliente en React.
 
-## Integrantes
+Practica 2 · Programacion de Aplicaciones Web (G247) · CUNEF Universidad
 
-Manuel Sagardia
+---
 
-## Recurso
+## El dominio
 
-El recurso gestionado son las **reservas de pista** del club. El club dispone de
-**18 pistas** —las 1 a 6 interiores y las 7 a 18 exteriores— y **3 franjas
-horarias**, lo que da 54 huecos reservables.
+El club tiene **18 pistas**: las 1 a 6 son cubiertas y las 7 a 18 exteriores.
+Cada dia se divide en **tres franjas** (manana, tarde y noche), asi que hay 54
+huecos reservables. Una pista no puede tener dos reservas en la misma franja.
+
+El tipo de pista **no se guarda**: se deduce del numero. Guardar ambos seria
+redundante y podrian desincronizarse.
+
+---
+
+## Puesta en marcha
+
+### Requisitos
+
+Node 18 o superior y PostgreSQL 14 o superior.
+
+### 1 · Servidor
+
+```
+npm install
+```
+
+Crea un fichero `.env` a partir de `.env.example`:
+
+```
+DATABASE_URL=postgresql://usuario:contrasena@localhost:5432/padel
+JWT_SECRET=una-cadena-larga-y-aleatoria
+PORT=3000
+```
+
+`.env` no se sube al repositorio. `JWT_SECRET` se puede generar con:
+
+```
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### 2 · Base de datos
+
+```
+psql -U postgres -c "CREATE DATABASE padel;"
+psql -U postgres -d padel -f db/migrations/001_init.sql
+psql -U postgres -d padel -f db/seed.sql
+```
+
+El esquema y las decisiones de diseno estan en `db/migration-notes.md`.
+
+### 3 · Arrancar
+
+```
+npm start                 # API en http://localhost:3000
+cd client && npm run dev  # cliente en http://localhost:5173
+```
+
+Hacen falta las dos cosas a la vez. El cliente usa el proxy de Vite para
+hablar con la API sin tropezar con CORS.
+
+### Credenciales de demostracion
+
+| Email | Contrasena | Rol |
+|---|---|---|
+| `socio@padelmoncloa.es` | `Padel2026` | `user` |
+| `admin@padelmoncloa.es` | `Admin2026` | `admin` |
+
+---
+
+## Contrato HTTP
+
+Todas las rutas de `/reservas` exigen la cabecera `Authorization: Bearer <token>`.
+
+### Autenticacion
+
+| Metodo | Ruta | Cuerpo | Respuestas |
+|---|---|---|---|
+| POST | `/auth/register` | `{email, password}` | `201` · `400` · `409` email ya registrado |
+| POST | `/auth/login` | `{email, password}` | `200 {token}` · `401` |
+
+El token caduca a las 2 horas y lleva `sub` (id), `email` y `rol`.
+
+### Reservas
+
+| Metodo | Ruta | Cuerpo | Respuestas |
+|---|---|---|---|
+| GET | `/reservas` | — | `200 {page, limit, total, items}` · `401` |
+| GET | `/reservas/stats` | — | `200` · `401` |
+| GET | `/reservas/libres?franja=` | — | `200 {franja, pistasDisponibles}` · `400` · `401` |
+| POST | `/reservas` | reserva completa | `201` + `Location` · `400` · `401` · `409` |
+| GET | `/reservas/:id` | — | `200` · `401` · `403` · `404` |
+| PUT | `/reservas/:id` | reserva completa | `200` · `400` · `401` · `403` · `404` · `409` |
+| PATCH | `/reservas/:id` | campos sueltos | `200` · `400` · `401` · `403` · `404` · `409` |
+| DELETE | `/reservas/:id` | — | `204` · `401` · `403` · `404` |
+
+### Parametros de consulta de `GET /reservas`
+
+| Parametro | Valores | Por defecto |
+|---|---|---|
+| `page` | entero >= 1 | `1` |
+| `limit` | entero 1-100 | `10` |
+| `socio` | texto, busqueda parcial sin distinguir mayusculas | — |
+| `pista` | 1-18 | — |
+| `franja` | `manana` · `tarde` · `noche` | — |
+| `pagada` | `true` · `false` | — |
+| `sort` | `id` · `socio` · `pista` · `duracion` · `franja` | `id` |
+| `order` | `asc` · `desc` | `asc` |
+
+Los parametros desconocidos **se ignoran**. `sort` se contrasta con una lista
+blanca; cualquier otro valor cae a `id`.
+
+### Cuerpo de una reserva
 
 ```json
 {
-  "id": 1,
-  "socio": "Ana Gómez",
+  "socio": "Ana Gomez",
   "pista": 3,
   "duracion": 90,
-  "pagada": false,
-  "franja": "manana"
+  "franja": "manana",
+  "pagada": false
 }
 ```
 
-### Campos
-
-| Campo | Tipo | Reglas |
-|---|---|---|
-| `id` | número | lo genera el servidor. Si el cliente lo envía, se ignora |
-| `socio` | texto | obligatorio, no vacío, máximo 80 caracteres |
-| `pista` | número | entero, entre 1 y 18 |
-| `duracion` | número | entero, entre 60 y 120 minutos |
-| `pagada` | booleano | `true` o `false` |
-| `franja` | texto | una de: `manana`, `tarde`, `noche` |
-
-El **tipo de pista** (interior o exterior) no se almacena: se deduce del número
-de pista. Guardar los dos sería redundante y podrían desincronizarse.
-
-## Instalación y arranque
-
-Requiere **Node.js 18 o superior**.
-
-```bash
-npm install
-npm start
-```
-
-El servidor queda escuchando en `http://localhost:3000`. La variable de entorno
-`PORT` permite cambiar el puerto; si no está definida, se usa el 3000.
-
-El cliente web se abre en `http://localhost:3000/`.
-
-## Endpoints
-
-| Método | Ruta | Éxito | Error |
-|---|---|---|---|
-| `GET` | `/reservas` | `200` + array | — |
-| `GET` | `/reservas/stats` | `200` + resumen | — |
-| `GET` | `/reservas/:id` | `200` + objeto | `404` |
-| `POST` | `/reservas` | `201` + `Location` + objeto | `400`, `409` |
-| `PUT` | `/reservas/:id` | `200` + objeto | `400`, `404`, `409` |
-| `PATCH` | `/reservas/:id` | `200` + objeto | `400`, `404`, `409` |
-| `DELETE` | `/reservas/:id` | `204` sin cuerpo | `404` |
-
-### Parámetros de consulta de `GET /reservas`
-
-Todos son opcionales y combinables entre sí.
-
-| Parámetro | Valores | Qué hace |
-|---|---|---|
-| `search` | texto | busca en `socio`, parcial y sin distinguir mayúsculas |
-| `pagada` | `true` \| `false` | filtra por el campo booleano |
-| `tipo` | `interior` \| `exterior` | filtra por tipo de pista |
-| `franja` | `manana` \| `tarde` \| `noche` | filtra por franja |
-| `sort` | `socio` \| `duracion` \| `pista` | campo de ordenación |
-| `order` | `asc` \| `desc` | dirección. Por defecto `asc` |
-| `limit` | entero > 0 | cuántos resultados devolver |
-| `offset` | entero >= 0 | cuántos saltarse |
-
-Ejemplo:
-
-```
-GET /reservas?search=ana&tipo=interior&sort=duracion&order=desc&limit=5
-```
-
-### Códigos de estado
-
-| Código | Cuándo |
+| Campo | Regla |
 |---|---|
-| `200` | lectura o actualización correctas |
-| `201` | recurso creado. Incluye la cabecera `Location` |
-| `204` | borrado correcto, sin cuerpo de respuesta |
-| `400` | datos de entrada inválidos |
-| `404` | el recurso no existe |
-| `409` | la pista ya está reservada en esa franja |
-| `500` | error interno. No se envían trazas al cliente |
+| `socio` | texto, 3 a 100 caracteres |
+| `pista` | entero, 1 a 18 |
+| `duracion` | entero, 60 a 120 minutos |
+| `franja` | `manana`, `tarde` o `noche` |
+| `pagada` | booleano, por defecto `false` |
 
-## Ejemplos
+Los campos no reconocidos se descartan. `id` y `user_id` los pone el servidor.
 
-**Crear una reserva**
+### Formato de los errores
 
-```bash
-curl -i -X POST http://localhost:3000/reservas \
-  -H "Content-Type: application/json" \
-  -d '{"socio":"Carlos Ruiz","pista":5,"duracion":90,"pagada":false,"franja":"manana"}'
-```
+Validacion (`400`), con un error por campo:
 
-```
-HTTP/1.1 201 Created
-Location: /reservas/6
-
-{"id":6,"socio":"Carlos Ruiz","pista":5,"duracion":90,"pagada":false,"franja":"manana"}
-```
-
-**Errores de validación: se devuelven todos juntos**
-
-```bash
-curl -X POST http://localhost:3000/reservas \
-  -H "Content-Type: application/json" \
-  -d '{"socio":"","pista":99,"duracion":30,"franja":"madrugada"}'
-```
-
-```
-HTTP/1.1 400 Bad Request
-
+```json
 {
+  "error": "Datos invalidos",
   "errors": [
-    { "field": "socio",    "message": "socio no puede estar vacio" },
-    { "field": "pista",    "message": "pista debe estar entre 1 y 18" },
-    { "field": "duracion", "message": "duracion debe estar entre 60 y 120 minutos" },
-    { "field": "pagada",   "message": "pagada debe ser true o false" },
-    { "field": "franja",   "message": "franja debe ser una de: manana, tarde, noche" }
+    { "field": "pista", "message": "La pista debe estar entre 1 y 18" },
+    { "field": "duracion", "message": "La duracion minima es 60 minutos" }
   ]
 }
 ```
 
-**Pista ocupada**
-
-```
-HTTP/1.1 409 Conflict
-
-{
-  "error": "Pista no disponible",
-  "message": "La pista 3 ya esta reservada en la franja de manana",
-  "pistasDisponibles": [1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-}
-```
-
-**Resumen**
-
-```bash
-curl http://localhost:3000/reservas/stats
-```
+Conflicto de reserva (`409`), con las alternativas libres:
 
 ```json
 {
-  "total": 5,
-  "pagadas": 2,
-  "pendientes": 3,
-  "duracionMedia": 84,
-  "porTipo": { "interior": 2, "exterior": 3 },
-  "porFranja": { "manana": 2, "tarde": 2, "noche": 1 },
-  "huecosTotales": 54,
-  "huecosLibres": 49
+  "error": "La pista 1 ya esta reservada en la franja de manana",
+  "pistasDisponibles": [10, 11, 12, 13, 14, 15, 16, 17, 18]
 }
 ```
 
-El resumen **se calcula en cada petición**, nunca se almacena. Si se guardara,
-cada escritura tendría que acordarse de actualizarlo y antes o después se
-desincronizaría.
+Devolver las alternativas permite al cliente ofrecer otra pista sin una
+segunda peticion.
 
-## Regla de negocio
+### Permisos
 
-Una pista solo puede tener **una reserva por franja horaria**. Al intentar
-reservar una combinación ocupada, la API responde `409 Conflict` indicando qué
-pistas quedan libres en esa franja.
+| Situacion | Codigo |
+|---|---|
+| Sin token, o token invalido o caducado | `401` |
+| La reserva no existe | `404` |
+| La reserva existe pero es de otro usuario | `403` |
 
-Se usa `409` y no `400` porque la petición está bien formada: el problema es que
-choca con el estado actual del recurso. Y no es `404` porque no falta nada.
+El `404` se comprueba **antes** que el `403`. Al reves, se podria averiguar
+que ids existen comparando las dos respuestas.
 
-La comprobación se aplica en `POST`, `PUT` y `PATCH`. En las dos últimas se
-excluye la propia reserva del cálculo, para que al editarla sin cambiar de pista
-no choque consigo misma. En `PATCH` se comprueba la **combinación resultante**:
-la franja que llega mezclada con la pista que ya tenía.
+Un usuario con rol `admin` accede a todas las reservas; un `user` solo a las
+suyas, tanto al listar como al consultar, modificar o borrar.
 
-## Política de parámetros desconocidos
+---
 
-**Se ignoran.** Un parámetro de consulta que no se reconozca, o un valor mal
-formado, no detiene el servidor ni devuelve error: simplemente no se aplica.
-
-- `sort` se valida contra una **lista blanca** (`socio`, `duracion`, `pista`).
-  Un `sort=admin` se ignora y no se ordena.
-- `limit` y `offset` solo se aplican si son enteros válidos; si no, se usan los
-  valores por defecto.
-- `pagada` solo se aplica con los textos `"true"` o `"false"`.
-
-En el cuerpo de las peticiones la política es la misma pero más estricta: una
-**lista blanca** copia únicamente los seis campos conocidos. Los campos
-desconocidos no se persisten y un `id` enviado por el cliente se ignora.
-
-## Contenido estático
-
-El cliente web vive en `public/` y lo sirve el propio Express:
-
-```js
-app.use(express.static(path.join(__dirname, "..", "public")));
-```
-
-Se instala en `src/app.js`, **después** de los middleware y **antes** del router
-de la API.
-
-**Por qué ahí:** sirviendo la página desde el mismo Express, la web y la API
-comparten origen (`localhost:3000`). El navegador las considera un único sitio y
-el `fetch` del cliente no choca con CORS. Si la página se abriera con doble clic
-sería `file://` —otro origen— y el navegador bloquearía las peticiones.
-
-Va antes del router porque una petición a `/styles.css` debe resolverse sin
-llegar a la API.
-
-## Por qué el filtrado se hace en el servidor
-
-El cliente no filtra: construye la query string con `URLSearchParams` y vuelve a
-pedir la lista a la API.
-
-Filtrar en el cliente obligaría a descargar **la colección entera** para mostrar
-tres filas. Con 54 huecos da igual, pero el planteamiento no escala: el día que
-haya miles de reservas, el navegador tendría que traerlas todas en cada búsqueda.
-
-Además, el servidor es el único sitio donde el filtro es fiable: un filtro de
-cliente se puede saltar, y cuando en el bloque II haya autenticación, filtrar en
-el servidor será también una cuestión de seguridad.
-
-## PUT frente a PATCH
-
-Los dos actualizan, pero no igual.
-
-| | Qué hace | Lo que no envías |
-|---|---|---|
-| `PUT` | **sustituye** el recurso completo | desaparece |
-| `PATCH` | **modifica** solo los campos recibidos | se conserva |
-
-En el código la diferencia son dos líneas de `src/data/store.js`:
-
-```js
-// PUT: construye el objeto de cero, conservando solo el id
-const reserva = { id, ...datos };
-
-// PATCH: parte de lo que habia y encima aplica lo que llega
-reservas[index] = { ...reservas[index], ...datos };
-```
-
-`PUT` es **idempotente**: repetirlo diez veces deja el mismo resultado que una,
-porque siempre se envía el estado final completo.
-
-La validación también cambia: `POST` y `PUT` usan validación completa
-(`partial: false`); `PATCH` usa validación parcial (`partial: true`), que solo
-comprueba los campos presentes.
-
-**El cliente usa `PUT`** al editar, porque su formulario contiene todos los
-campos y al guardar envía el recurso entero. `PATCH` tendría sentido para una
-acción parcial, como un botón de "marcar como pagada" que enviara solo
-`{ "pagada": true }`.
-
-## Estructura del proyecto
+## Estructura
 
 ```
-practica1-padel/
-├── package.json
-├── README.md
-├── src/
-│   ├── app.js                      configura Express y exporta la app
-│   ├── server.js                   unica llamada a app.listen
-│   ├── middleware/logger.js        una linea METHOD URL por peticion
-│   ├── routes/reservas.js          URL -> funcion del controlador
-│   ├── controllers/                lee la peticion y decide la respuesta
-│   │   └── reservasController.js
-│   ├── data/store.js               almacenamiento en memoria
-│   └── validators/
-│       └── reservaValidator.js     reglas de cada campo
-├── public/                         cliente web, HTML + CSS + JS vanilla
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js
-└── AI/
-    ├── agents.md
-    └── review-log.md
+src/
+  app.js                 construye la aplicacion, no abre puerto
+  server.js              llama a listen
+  db.js                  pool de PostgreSQL
+  models/                SQL. No sabe que existe HTTP
+  controllers/           HTTP. No sabe que existe SQL
+  routes/                monta rutas y middleware
+  middleware/            auth, validacion, logger
+  validators/            esquemas de Zod
+db/
+  migrations/001_init.sql
+  seed.sql
+  migration-notes.md
+client/
+  src/api/client.js      unico punto que llama a fetch
+  src/context/           AuthContext
+  src/hooks/             useReservas
+  src/components/        Layout, ProtectedRoute, SelectorPistas
+  src/pages/             Login, listado, detalle, formulario, 404
+AI/
+  agents.md              los dos agentes y su alcance
+  review-log.md          lo que propusieron y que se corrigio
 ```
 
-`app.js` **no llama a `listen`**: construye la aplicación y la exporta. Así se
-puede importar en pruebas sin abrir un puerto. Abrir el puerto es trabajo
-exclusivo de `server.js`.
+Los modelos reciben la conexion por parametro (`createReservaModel(db)`), asi
+que en pruebas se les puede pasar un doble sin tocar PostgreSQL.
 
-## Cliente web
+---
 
-HTML, CSS y JavaScript sin frameworks ni librerías.
+## Que cambio respecto a la Practica 1
 
-- Listado, formulario de creación y botones de editar y borrar por fila
-- La interfaz se actualiza sin recargar la página
-- Indicador visible mientras hay una petición en curso
-- Mensajes de error legibles y estado explícito de lista vacía
-- Buscador y filtros que construyen la consulta para la API
-- Validación inicial en cliente, y los errores del `400` se muestran junto a
-  cada campo gracias al `field` de cada incidencia
-- Cabecera en Flexbox, zona principal en Grid, foco visible y un breakpoint en
-  768 px
+| P1 | P2 |
+|---|---|
+| Array en memoria; los datos se perdian al reiniciar | PostgreSQL con `users` y `reservas` |
+| Sin usuarios | Registro y login con bcrypt (coste 10) y JWT |
+| Cualquiera podia ver y editar todo | Cada socio ve lo suyo; el admin lo ve todo (`401` / `403`) |
+| Validacion escrita a mano, campo por campo | Esquemas de Zod; `.partial()` resuelve el PATCH |
+| `sanitizeReserva` con lista blanca manual | Zod descarta los campos desconocidos |
+| `limit` y `offset` sueltos | `{page, limit, total, items}` |
+| Cliente en HTML y JS plano, una vista | React con Vite: cinco rutas, contexto y rutas protegidas |
+| Filtrado y conflicto recorriendo el array | `WHERE` dinamico con parametros `$n`; `generate_series` para las pistas libres |
+| Un agente de IA | Dos: pruebas de caja negra y revision de interfaz |
 
-Todas las respuestas se comprueban con `response.ok`, porque `fetch` no trata un
-`404` o un `500` como error: solo rechaza la promesa si no hay respuesta.
+La regla del `409` con `pistasDisponibles` se mantuvo porque fue la aportacion
+propia de P1; ahora se calcula en SQL en vez de en JavaScript, y ademas alimenta
+el selector visual de pistas del formulario.
+
+---
+
+## Seguridad
+
+- Las contrasenas se guardan como hash **bcrypt** con coste 10. La sal va
+  dentro del propio hash y el proceso no es reversible.
+- `/auth/login` devuelve **el mismo mensaje** tanto si el email no existe como
+  si la contrasena falla, para no revelar que cuentas estan registradas.
+- Todas las consultas usan **parametros `$1, $2...`**. Nunca se concatena
+  entrada del usuario en el SQL.
+- El JWT va **firmado, no cifrado**: su contenido es legible por cualquiera,
+  asi que no lleva nada secreto. Lo que protege la firma es que no se pueda
+  fabricar uno nuevo ni cambiarle el rol.
+- `.env` esta en `.gitignore`. El repositorio solo incluye `.env.example`.
+- El manejador de errores no envia la traza al cliente.
+
+---
+
+## Limitaciones conocidas
+
+**No hay fecha.** El modelo representa un dia generico. Para un calendario real
+haria falta un campo `fecha` y la unicidad pasaria a ser pista + franja + fecha.
+
+**`socio` es texto libre.** No hay tabla de socios contra la que contrastar. La
+identidad real es `user_id`, que sale del token; el formulario rellena `socio`
+con el email del usuario y solo el admin puede cambiarlo. Lo correcto seria una
+tabla `socios` con su clave ajena.
+
+**El token se guarda en `localStorage`.** Es comodo y sobrevive a la recarga,
+pero es accesible desde JavaScript. Una cookie `httpOnly` seria mas segura.
+
+**Sin refresco de token.** Al caducar a las 2 horas hay que volver a entrar.

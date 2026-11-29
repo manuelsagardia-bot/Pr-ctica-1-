@@ -1,189 +1,164 @@
-const store = require("../data/store");
-const { validateReserva, sanitizeReserva, FRANJAS } = require("../validators/reservaValidator");
-
-// Respuesta 409 compartida por POST, PUT y PATCH
-function responderConflicto(res, pista, franja, excluirId) {
-    return res.status(409).json({
-        error: "Pista no disponible",
-        message: `La pista ${pista} ya esta reservada en la franja de ${franja}`,
-        pistasDisponibles: store.pistasLibres(franja, excluirId)
-    });
-}
-
-// GET /reservas  — filtros, orden y paginacion combinables
-function listReservas(req, res) {
-    const { search, pagada, tipo, franja, sort, order, limit, offset } = req.query;
-
-    let resultado = store.findAll();
-
-    // Busqueda parcial, sin distinguir mayusculas, sobre el campo de texto
-    if (typeof search === "string" && search.trim() !== "") {
-        const termino = search.trim().toLowerCase();
-        resultado = resultado.filter((r) => r.socio.toLowerCase().includes(termino));
+const FRANJAS = ["manana", "tarde", "noche"];
+function createReservasController(reservaModel) {
+    function puedeAcceder(req, reserva) {
+        return reserva.user_id === req.user.id || req.user.rol === "admin";
     }
 
-    // Filtro del campo booleano
-    if (pagada === "true" || pagada === "false") {
-        const valor = pagada === "true";
-        resultado = resultado.filter((r) => r.pagada === valor);
-    }
-
-    // Filtro por tipo de pista: interior (1-6) o exterior (7-18)
-    if (tipo === "interior" || tipo === "exterior") {
-        resultado = resultado.filter((r) => store.tipoDePista(r.pista) === tipo);
-    }
-
-    // Filtro del campo cerrado
-    if (FRANJAS.includes(franja)) {
-        resultado = resultado.filter((r) => r.franja === franja);
-    }
-
-    // Ordenacion. Lista blanca: un sort desconocido se ignora
-    const camposOrdenables = ["socio", "duracion", "pista"];
-    if (camposOrdenables.includes(sort)) {
-        const direccion = order === "desc" ? -1 : 1;
-        resultado = [...resultado].sort((a, b) => {
-            if (a[sort] < b[sort]) return -1 * direccion;
-            if (a[sort] > b[sort]) return 1 * direccion;
-            return 0;
+    async function responderConflicto(res, pista, franja) {
+        const libres = await reservaModel.pistasLibres(franja);
+        return res.status(409).json({
+            error: `La pista ${pista} ya esta reservada en la franja de ${franja}`,
+            pistasDisponibles: libres,
         });
     }
 
-    // Paginacion. Valores mal formados se ignoran
-    const total = resultado.length;
-    const desde = Number.isInteger(Number(offset)) && Number(offset) >= 0 ? Number(offset) : 0;
-    const cuantos = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Number(limit) : total;
+        async function list(req, res, next) {
+        try {
+            const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+            const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 100);
 
-    resultado = resultado.slice(desde, desde + cuantos);
+            const filtros = {
+                sort: req.query.sort,
+                order: req.query.order,
+                limit,
+                offset: (page - 1) * limit,
+            };
 
-    res.status(200).json(resultado);
+            if (req.query.socio) filtros.socio = req.query.socio;
+
+            const pista = Number.parseInt(req.query.pista, 10);
+            if (Number.isInteger(pista)) filtros.pista = pista;
+
+            if (FRANJAS.includes(req.query.franja)) filtros.franja = req.query.franja;
+
+            if (req.query.pagada === "true") filtros.pagada = true;
+            if (req.query.pagada === "false") filtros.pagada = false;
+
+            if (req.user.rol !== "admin") filtros.userId = req.user.id;
+
+            const { total, items } = await reservaModel.findAll(filtros);
+            res.json({ page, limit, total, items });
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function getById(req, res, next) {
+        try {
+            const reserva = await reservaModel.findById(Number(req.params.id));
+            if (!reserva) return res.status(404).json({ error: "Reserva no encontrada" });
+            if (!puedeAcceder(req, reserva)) {
+                return res.status(403).json({ error: "No puedes acceder a esta reserva" });
+            }
+            res.json(reserva);
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function create(req, res, next) {
+        try {
+            const { pista, franja } = req.body;
+
+            const conflicto = await reservaModel.findConflicto({ pista, franja });
+            if (conflicto) return responderConflicto(res, pista, franja);
+
+            const reserva = await reservaModel.create({ ...req.body, userId: req.user.id });
+            res.status(201).location(`/reservas/${reserva.id}`).json(reserva);
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function replace(req, res, next) {
+        try {
+            const id = Number(req.params.id);
+            const existente = await reservaModel.findById(id);
+
+            if (!existente) return res.status(404).json({ error: "Reserva no encontrada" });
+            if (!puedeAcceder(req, existente)) {
+                return res.status(403).json({ error: "No puedes modificar esta reserva" });
+            }
+
+            const { pista, franja } = req.body;
+            const conflicto = await reservaModel.findConflicto({ pista, franja, excluirId: id });
+            if (conflicto) return responderConflicto(res, pista, franja);
+
+            const reserva = await reservaModel.replace(id, req.body);
+            res.json(reserva);
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function patch(req, res, next) {
+        try {
+            const id = Number(req.params.id);
+            const existente = await reservaModel.findById(id);
+
+            if (!existente) return res.status(404).json({ error: "Reserva no encontrada" });
+            if (!puedeAcceder(req, existente)) {
+                return res.status(403).json({ error: "No puedes modificar esta reserva" });
+            }
+
+            if (req.body.pista !== undefined || req.body.franja !== undefined) {
+                const pista = req.body.pista ?? existente.pista;
+                const franja = req.body.franja ?? existente.franja;
+                const conflicto = await reservaModel.findConflicto({ pista, franja, excluirId: id });
+                if (conflicto) return responderConflicto(res, pista, franja);
+            }
+
+            const reserva = await reservaModel.patch(id, req.body);
+            res.json(reserva);
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function remove(req, res, next) {
+        try {
+            const id = Number(req.params.id);
+            const existente = await reservaModel.findById(id);
+
+            if (!existente) return res.status(404).json({ error: "Reserva no encontrada" });
+            if (!puedeAcceder(req, existente)) {
+                return res.status(403).json({ error: "No puedes borrar esta reserva" });
+            }
+
+            await reservaModel.remove(id);
+            res.status(204).end();
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function stats(req, res, next) {
+        try {
+            res.json(await reservaModel.stats());
+        } catch (err) {
+            next(err);
+        }
+    }
+
+        async function libres(req, res, next) {
+        try {
+            const { franja } = req.query;
+
+            if (!FRANJAS.includes(franja)) {
+                return res.status(400).json({
+                    error: "Datos invalidos",
+                    errors: [{ field: "franja", message: "La franja debe ser manana, tarde o noche" }],
+                });
+            }
+
+            res.json({ franja, pistasDisponibles: await reservaModel.pistasLibres(franja) });
+        } catch (err) {
+            next(err);
+        }
+    }
+    
+
+    return { list, getById, create, replace, patch, remove, stats, libres };
 }
 
-// GET /reservas/stats  — se calcula en cada peticion, nunca se almacena
-function getStats(req, res) {
-    const reservas = store.findAll();
-    const total = reservas.length;
-    const pagadas = reservas.filter((r) => r.pagada).length;
-
-    const sumaDuracion = reservas.reduce((suma, r) => suma + r.duracion, 0);
-    const duracionMedia = total === 0 ? 0 : Math.round(sumaDuracion / total);
-
-    const porTipo = {
-        interior: reservas.filter((r) => store.tipoDePista(r.pista) === "interior").length,
-        exterior: reservas.filter((r) => store.tipoDePista(r.pista) === "exterior").length
-    };
-
-    const porFranja = {};
-    for (const f of FRANJAS) {
-        porFranja[f] = reservas.filter((r) => r.franja === f).length;
-    }
-
-    const huecosTotales = store.TOTAL_PISTAS * FRANJAS.length;
-
-    res.status(200).json({
-        total,
-        pagadas,
-        pendientes: total - pagadas,
-        duracionMedia,
-        porTipo,
-        porFranja,
-        huecosTotales,
-        huecosLibres: huecosTotales - total
-    });
-}
-
-// GET /reservas/:id
-function getReserva(req, res) {
-    const id = Number(req.params.id);
-    const reserva = store.findById(id);
-
-    if (!reserva) {
-        return res.status(404).json({ error: "Reserva no encontrada" });
-    }
-
-    res.status(200).json(reserva);
-}
-
-// POST /reservas
-function createReserva(req, res) {
-    const { valid, errors } = validateReserva(req.body, { partial: false });
-
-    if (!valid) {
-        return res.status(400).json({ errors });
-    }
-
-    const datos = sanitizeReserva(req.body);
-
-    if (store.findConflicto(datos.pista, datos.franja)) {
-        return responderConflicto(res, datos.pista, datos.franja, null);
-    }
-
-    const reserva = store.insert(datos);
-
-    res.status(201).location(`/reservas/${reserva.id}`).json(reserva);
-}
-
-// PUT /reservas/:id  — sustituye el recurso completo
-function replaceReserva(req, res) {
-    const id = Number(req.params.id);
-
-    if (!store.findById(id)) {
-        return res.status(404).json({ error: "Reserva no encontrada" });
-    }
-
-    const { valid, errors } = validateReserva(req.body, { partial: false });
-    if (!valid) {
-        return res.status(400).json({ errors });
-    }
-
-    const datos = sanitizeReserva(req.body);
-
-    if (store.findConflicto(datos.pista, datos.franja, id)) {
-        return responderConflicto(res, datos.pista, datos.franja, id);
-    }
-
-    res.status(200).json(store.replace(id, datos));
-}
-
-// PATCH /reservas/:id  — actualiza solo los campos recibidos
-function patchReserva(req, res) {
-    const id = Number(req.params.id);
-    const actual = store.findById(id);
-
-    if (!actual) {
-        return res.status(404).json({ error: "Reserva no encontrada" });
-    }
-
-    const { valid, errors } = validateReserva(req.body, { partial: true });
-    if (!valid) {
-        return res.status(400).json({ errors });
-    }
-
-    const datos = sanitizeReserva(req.body);
-
-    // Se comprueba la combinacion RESULTANTE: lo que llega mezclado con lo que habia
-    const pistaFinal = datos.pista ?? actual.pista;
-    const franjaFinal = datos.franja ?? actual.franja;
-
-    if (store.findConflicto(pistaFinal, franjaFinal, id)) {
-        return responderConflicto(res, pistaFinal, franjaFinal, id);
-    }
-
-    res.status(200).json(store.patch(id, datos));
-}
-
-// DELETE /reservas/:id
-function deleteReserva(req, res) {
-    const id = Number(req.params.id);
-
-    if (!store.remove(id)) {
-        return res.status(404).json({ error: "Reserva no encontrada" });
-    }
-
-    res.status(204).end();
-}
-
-module.exports = {
-    listReservas, getStats, getReserva,
-    createReserva, replaceReserva, patchReserva, deleteReserva
-}; 
+module.exports = { createReservasController };
