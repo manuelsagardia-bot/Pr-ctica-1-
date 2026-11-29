@@ -43,7 +43,40 @@ devuelve 200: el README no define ese caso.
 **Leccion:** el agente solo prueba lo que el contrato describe. Un hueco en el
 README es un hueco en las pruebas.
 
-## 29/11/2026 · `ux-reservas`
+---
 
-Agente definido en `.claude/agents/ux-reservas.md`. Queda pendiente de
-ejecutar por falta de tiempo antes de la entrega.
+## 29/11/2026 · `ux-reservas` · revision del listado de reservas
+
+Encontro 7 problemas de gravedad alta, 8 medios y 4 bajos, y dejo la vista
+reescrita en `AI/propuesta-ux.jsx`.
+
+### Los tres que se consideran reales y prioritarios
+
+**Foco invisible.** El contorno de `:focus` usa un verde casi blanco sobre
+fondo blanco. Quien navega con teclado no sabe donde esta. Es un fallo de
+accesibilidad, no una preferencia estetica.
+
+**Filtros sin etiqueta.** El buscador y los dos desplegables no tienen `label`
+asociado: un lector de pantalla los anuncia como "cuadro de texto" sin decir
+para que sirven.
+
+**Paginacion atascada.** Al borrar el ultimo elemento de la ultima pagina, la
+lista queda vacia y sin controles para volver atras. Es un callejon sin salida.
+
+### Lo que se descarta de su propuesta
+
+Sustituir la tabla por tarjetas en movil es razonable, pero la tabla ya se
+desplaza en horizontal y el cambio reescribe la vista entera a media hora de la
+entrega. **El riesgo de romper lo que funciona supera la mejora.** Queda
+anotado para la siguiente iteracion.
+
+### Que se corrigio del propio agente
+
+Al escribir su informe **sobrescribio la entrada anterior** de `tester-api` en
+lugar de anadirla al final, pese a que su definicion dice "resumes los
+hallazgos". Se restauro a mano y se precisara la instruccion a "anade al final,
+sin modificar las entradas existentes".
+
+Es el fallo mas instructivo de los dos agentes: **respeto el limite importante
+—no escribio en `client/`— pero se salto uno que la instruccion daba por
+obvio.** Lo que no se dice de forma explicita, no se cumple.
